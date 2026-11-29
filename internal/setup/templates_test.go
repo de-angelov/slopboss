@@ -158,11 +158,49 @@ func TestAgentsTemplateDefinesLaneOccupancy(t *testing.T) {
 
 func TestDevAgentTemplateUsesBaseBranch(t *testing.T) {
 	got := devAgentTemplate("develop")
-	if !strings.Contains(got, "squash-merged into product develop") {
-		t.Fatalf("DEV_AGENT.md should reference the base branch 'develop':\n%s", got)
+	if !strings.Contains(got, "landing changes on product develop") {
+		t.Fatalf("DEV_AGENT.md should assign landing to the controller for base branch 'develop':\n%s", got)
 	}
 	if strings.Contains(got, "product main") {
 		t.Fatalf("DEV_AGENT.md leaked 'main' when base branch is develop:\n%s", got)
+	}
+}
+
+func TestRoleTemplatesKeepLandingAndArchiveControllerOwned(t *testing.T) {
+	for name, got := range map[string]string{
+		"DEV_AGENT.md":       devAgentTemplate("develop"),
+		"TEAM_LEAD_AGENT.md": teamLeadTemplate,
+	} {
+		for _, want := range []string{
+			"owns final verification",
+			"landing",
+			"archive",
+		} {
+			if !strings.Contains(strings.ToLower(got), want) {
+				t.Errorf("%s template should document controller-owned %q", name, want)
+			}
+		}
+		for _, forbidden := range []string{
+			"squash-merge the completed branch",
+			"move the completed task",
+			"archive the task as Done",
+		} {
+			if strings.Contains(strings.ToLower(got), forbidden) {
+				t.Errorf("%s template authorizes agent-owned landing/archive with %q", name, forbidden)
+			}
+		}
+	}
+}
+
+func TestAgentsTemplateRuntimeInstructionsOverrideExistingTemplates(t *testing.T) {
+	got := agentsTemplate(2)
+	for _, want := range []string{
+		"Runtime instructions supplied by the orchestrator for this session",
+		"including on boards scaffolded before the runtime instructions changed.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("AGENTS.md template missing runtime override rule %q", want)
+		}
 	}
 }
 
