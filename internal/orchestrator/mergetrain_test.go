@@ -183,6 +183,76 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 	}
 }
 
+func TestLandCompletedTaskRecoversAfterArchiveFailure(t *testing.T) {
+	originalSet := setLandingBoardTask
+	failBoardWrite := true
+	setLandingBoardTask = func(id string, update board.Update) (board.Task, error) {
+		if failBoardWrite {
+			failBoardWrite = false
+			return board.Task{}, os.ErrPermission
+		}
+		return originalSet(id, update)
+	}
+	t.Cleanup(func() { setLandingBoardTask = originalSet })
+	tempDir := t.TempDir()
+	remoteDir := filepath.Join(tempDir, "remote.git")
+	workspace := filepath.Join(tempDir, "workspace")
+	runCmd(t, tempDir, "git", "init", "--bare", "-b", "main", remoteDir)
+	runCmd(t, tempDir, "git", "clone", remoteDir, workspace)
+	runCmd(t, workspace, "git", "config", "user.email", "test@example.com")
+	runCmd(t, workspace, "git", "config", "user.name", "Test User")
+	if err := os.WriteFile(filepath.Join(workspace, "README.md"), []byte("initial\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, workspace, "git", "add", "README.md")
+	runCmd(t, workspace, "git", "commit", "-m", "initial")
+	runCmd(t, workspace, "git", "push", "origin", "main")
+	boardDir := filepath.Join(tempDir, "board")
+	if err := os.MkdirAll(boardDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tasksFile := filepath.Join(boardDir, "TASKS.md")
+	archiveFile := filepath.Join(boardDir, "ARCHIVE.md")
+	backlogFile := filepath.Join(boardDir, "BACKLOG.md")
+	if err := os.WriteFile(tasksFile, []byte("# TASKS\n\n## Dev Agent 1 In Progress\n\n### Feature\nTask ID: TASK-RECOVER\nOwner: Dev Agent 1\nBranch: agent/1/feature\nStatus: In Progress\n\nObjective: Feature\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backlogFile, []byte("# BACKLOG\n\n## Backlog\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	config.RepoRoot, config.TasksFile, config.ArchiveFile, config.BacklogFile, config.BaseBranch = boardDir, tasksFile, archiveFile, backlogFile, "main"
+	runCmd(t, workspace, "git", "checkout", "-b", "agent/1/feature")
+	if err := os.WriteFile(filepath.Join(workspace, "feature.txt"), []byte("feature\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	task := board.Task{ID: "TASK-RECOVER", Title: "Feature", Owner: "Dev Agent 1", Branch: "agent/1/feature", Status: "In Progress", Body: "Objective: Feature\nVerification: test -f feature.txt"}
+	if outcome, _ := LandCompletedTask(context.Background(), task, "Dev Agent 1", workspace); outcome != sessionFailed {
+		t.Fatalf("archive failure outcome = %v, want failed", outcome)
+	}
+	landed := strings.TrimSpace(runCmdOutput(t, tempDir, "git", "--git-dir", remoteDir, "rev-list", "--count", "main"))
+	if landed != "2" {
+		t.Fatalf("remote commit count = %s, want one squash after initial", landed)
+	}
+	if err := os.WriteFile(archiveFile, []byte("# ARCHIVE\n\n## Done\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outcome, evidence := LandCompletedTask(context.Background(), task, "Dev Agent 1", workspace)
+	if outcome != sessionCompleted {
+		t.Fatalf("recovery outcome = %v, evidence=%s", outcome, evidence)
+	}
+	landed = strings.TrimSpace(runCmdOutput(t, tempDir, "git", "--git-dir", remoteDir, "rev-list", "--count", "main"))
+	if landed != "2" {
+		t.Fatalf("recovery created another commit: remote count = %s", landed)
+	}
+	archive, err := os.ReadFile(archiveFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(archive), "Reconciled previously landed squash commit") || !strings.Contains(string(archive), "TASK-RECOVER") {
+		t.Fatalf("archive lacks actual landing evidence: %s", archive)
+	}
+}
+
 func TestLandCompletedTaskZeroCommitAudit(t *testing.T) {
 	tempDir := t.TempDir()
 	remoteDir := filepath.Join(tempDir, "remote.git")
