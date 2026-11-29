@@ -102,7 +102,7 @@ func startSession(role string, task board.Task, taskKey string, tasks []board.Ta
 		default:
 			if idx, ok := config.DevAgentIndexForRole(role); ok {
 				workspace := config.DevAgentWorkspace(idx)
-				outcome = runAgent(ctx, role, workspace, task, tasks)
+				outcome = runAgent(ctx, role, workspace, task, tasks, taskKey != task.Key)
 				if outcome == sessionCompleted {
 					landOutcome, landEvidence := LandCompletedTask(ctx, task, role, workspace)
 					outcome = landOutcome
@@ -113,12 +113,12 @@ func startSession(role string, task board.Task, taskKey string, tasks []board.Ta
 	}()
 }
 
-func runAgent(ctx context.Context, role string, workspace string, task board.Task, tasks []board.Task) SessionOutcome {
+func runAgent(ctx context.Context, role string, workspace string, task board.Task, tasks []board.Task, continuation bool) SessionOutcome {
 	model := config.ProviderModel(sessionProvider.Name(), role, task.Category)
 	logx.Event("starting %s on %s in %s (model: %s)", role, task.Title, workspace, model)
 
 	if task.Branch != "" {
-		if err := git.PrepareBranch(workspace, task.Branch); err != nil {
+		if err := git.PrepareBranchForAssignment(workspace, task.Branch, continuation); err != nil {
 			logx.Event("failed to prepare branch %s in %s: %v", task.Branch, workspace, err)
 			return sessionFailed
 		}

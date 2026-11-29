@@ -18,7 +18,7 @@ func TestPrepareBranchPreservesDirtyWorkspaceOnAssignedBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := PrepareBranch(workspace, "agent/1/current-task"); err != nil {
+	if err := PrepareBranchForAssignment(workspace, "agent/1/current-task", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -34,6 +34,57 @@ func TestPrepareBranchPreservesDirtyWorkspaceOnAssignedBranch(t *testing.T) {
 	branches := runTestGitOutput(t, workspace, "branch", "--list", "wip/orchestrator/*")
 	if strings.TrimSpace(branches) != "" {
 		t.Fatalf("expected no WIP branch on restart, got %q", branches)
+	}
+}
+
+func TestPrepareBranchRejectsUnknownLocalBranchAndPreservesDirtyWorkspace(t *testing.T) {
+	workspace := initGitWorkspace(t)
+	runTestGit(t, workspace, "branch", "agent/1/claimed")
+	dirtyPath := filepath.Join(workspace, "work.txt")
+	if err := os.WriteFile(dirtyPath, []byte("keep this\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := PrepareBranch(workspace, "agent/1/claimed")
+	if err == nil || !strings.Contains(err.Error(), "continuation") {
+		t.Fatalf("expected safe collision guidance, got %v", err)
+	}
+	if got := CurrentBranchName(workspace); got != "main" {
+		t.Fatalf("branch changed to %q", got)
+	}
+	if got, _ := os.ReadFile(dirtyPath); string(got) != "keep this\n" {
+		t.Fatalf("dirty work changed: %q", got)
+	}
+}
+
+func TestPrepareBranchRejectsRemoteCollision(t *testing.T) {
+	workspace := initGitWorkspace(t)
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	cmd := exec.Command("git", "init", "--bare", remote)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init bare remote: %v: %s", err, output)
+	}
+	runTestGit(t, workspace, "remote", "add", "origin", remote)
+	runTestGit(t, workspace, "checkout", "-b", "agent/1/claimed")
+	runTestGit(t, workspace, "push", "-u", "origin", "agent/1/claimed")
+	runTestGit(t, workspace, "checkout", "main")
+	err := PrepareBranch(workspace, "agent/1/claimed")
+	if err == nil || !strings.Contains(err.Error(), "origin branch") {
+		t.Fatalf("expected remote collision guidance, got %v", err)
+	}
+	if got := CurrentBranchName(workspace); got != "main" {
+		t.Fatalf("branch changed to %q", got)
+	}
+}
+
+func TestPrepareBranchContinuationChecksOutExistingBranch(t *testing.T) {
+	workspace := initGitWorkspace(t)
+	runTestGit(t, workspace, "checkout", "-b", "agent/1/continued")
+	runTestGit(t, workspace, "checkout", "main")
+	if err := PrepareBranchForAssignment(workspace, "agent/1/continued", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := CurrentBranchName(workspace); got != "agent/1/continued" {
+		t.Fatalf("branch = %q", got)
 	}
 }
 
