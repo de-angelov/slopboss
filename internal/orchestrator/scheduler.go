@@ -643,15 +643,16 @@ func completionFollowUpTask(durable ControllerState) (board.Task, bool) {
 		details = append(details, entry+contextByEntry[entry])
 	}
 
-	body := `Dev-agent sessions have ended. Perform a board-only completion follow-up before assigning new work.
+	body := `Dev-agent sessions have ended. Perform a board-only coordination follow-up before assigning new work.
+
+The controller owns landing. A completed terminal result means the controller landing pipeline completed; use its recorded evidence and board state to verify/archive the task, and never land it again. A failed terminal result means worker execution or controller landing failed; preserve and inspect its exact recorded evidence, check whether an automatic retry is already running, and coordinate recovery with the owning dev agent using ` + "`slopboss board resume TASK-ID --reason \"specific recovery instructions\"`" + ` when needed. Do not attempt landing in this follow-up.
 
 For every session listed below, inspect its task's current board state and choose exactly one outcome:
-1. Merged and archived — verify the squash commit is on the base branch, then archive as Done.
-2. Ready to merge — if tests pass, you may rebase, squash-merge, and push to the base branch yourself, then archive. If you direct the owning dev agent to rebase or push instead, you MUST run: slopboss board resume TASK-ID --reason "specific instructions". Do NOT write markdown notes directing the agent in TASKS.md — finished agents will not run without board resume.
-3. Blocked — record the exact failing command and blocker, and move the task out of the lane.
-4. Requeued — move back to backlog with corrected scope and dependencies.
+1. Merged and archived — confirm the recorded controller evidence and current board state, then archive as Done if needed.
+2. Failure requiring recovery — record the exact failure evidence and blocker; resume the owning dev agent only with specific recovery instructions, or move the task out of the lane if blocked.
+3. Requeued — move back to backlog with corrected scope and dependencies.
 
-A completed session is not proof of a merge. For a failed session, investigate the recorded result and relevant task/branch before deciding the next step. Check whether an automatic retry is already running before directing further work. Do not modify product code or inspect unrelated branches.
+Do not modify product code or inspect unrelated branches.
 
 Ended sessions:
 - ` + strings.Join(details, "\n- ")

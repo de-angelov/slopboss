@@ -462,6 +462,14 @@ func TestCompletionFollowUpTaskUsesOnlyEndedDevSessions(t *testing.T) {
 			t.Fatalf("follow-up body missing %q: %s", want, task.Body)
 		}
 	}
+	for _, want := range []string{"completed terminal result", "controller landing pipeline completed", "failed terminal result", "worker execution or controller landing failed", "Do not attempt landing"} {
+		if !strings.Contains(task.Body, want) {
+			t.Fatalf("follow-up must direct %q: %s", want, task.Body)
+		}
+	}
+	if strings.Contains(task.Body, "squash-merge") || strings.Contains(task.Body, "may rebase") {
+		t.Fatalf("follow-up must not instruct Team Lead to land work: %s", task.Body)
+	}
 	if strings.Contains(task.Body, "Groom") {
 		t.Fatalf("follow-up body must exclude Team Lead sessions: %s", task.Body)
 	}
