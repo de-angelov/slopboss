@@ -16,6 +16,7 @@ import (
 )
 
 var mergeTrainMu sync.Mutex
+var setLandingBoardTask = board.Set
 
 // FormatCommitMessage formats a commit message for the merge train.
 // It ensures the subject starts with "TASK-ID: " and preserves all author body paragraphs.
@@ -84,6 +85,24 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 
 	logx.Event("merge train: evaluating %s on branch %s (%s)", task.ID, task.Branch, role)
 
+	// A prior attempt may have pushed the squash commit and then failed while
+	// updating the board. Reconcile against the configured remote before looking
+	// at the task branch, which may already be behind the landed commit.
+	if err := git.FetchBaseBranch(workspace); err != nil {
+		return sessionFailed, fmt.Sprintf("failed to fetch origin/%s for landing recovery: %v", config.BaseBranch, err)
+	}
+	if commitHash, ok, err := landedTaskCommit(workspace, task.ID, config.BaseBranch); err != nil {
+		return sessionFailed, fmt.Sprintf("failed to inspect origin/%s for prior landing of %s: %v", config.BaseBranch, task.ID, err)
+	} else if ok {
+		evidence := fmt.Sprintf("Controller landing recovery evidence:\n- Reconciled previously landed squash commit %s from origin/%s for %s.", commitHash, config.BaseBranch, task.ID)
+		today := time.Now().Format("2006-01-02")
+		_, err = board.Set(task.ID, board.Update{File: "archive", Section: "Done", Status: "Done", Completed: today, Note: evidence})
+		if err != nil {
+			return sessionFailed, fmt.Sprintf("%s (archive update failed: %v)", evidence, err)
+		}
+		return sessionCompleted, evidence
+	}
+
 	verificationCmd, err := board.ParseVerification(task.Body)
 	if err != nil {
 		return sessionFailed, fmt.Sprintf("invalid verification for %s: %v", task.ID, err)
@@ -125,7 +144,7 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 		}
 		evidence := fmt.Sprintf("Controller audit evidence:\n- %s\n- Landing: zero commits ahead of origin/%s; no squash commit was created.", verificationEvidence, config.BaseBranch)
 		today := time.Now().Format("2006-01-02")
-		_, err = board.Set(task.ID, board.Update{
+		_, err = setLandingBoardTask(task.ID, board.Update{
 			File:      "archive",
 			Section:   "Done",
 			Status:    "Done",
@@ -174,7 +193,7 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 
 	// Step 7: Update board to archive.
 	today := time.Now().Format("2006-01-02")
-	_, err = board.Set(task.ID, board.Update{
+	_, err = setLandingBoardTask(task.ID, board.Update{
 		File:      "archive",
 		Section:   "Done",
 		Status:    "Done",
@@ -183,9 +202,27 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 	})
 	if err != nil {
 		logx.Event("merge train: landed on main (%s) but failed to update archive for %s: %v", commitHash, task.ID, err)
-		return sessionCompleted, fmt.Sprintf("%s (archive update warning: %v)", evidence, err)
+		return sessionFailed, fmt.Sprintf("%s (archive update failed: %v)", evidence, err)
 	}
 
 	logx.Event("merge train: successfully landed %s on %s (%s) and moved to archive", task.ID, config.BaseBranch, commitHash)
 	return sessionCompleted, evidence
+}
+
+// landedTaskCommit finds the task's squash commit on the fetched configured
+// remote base. The task ID prefix is the durable marker written by the merge
+// train when it creates the squash commit.
+func landedTaskCommit(workspace, taskID, baseBranch string) (string, bool, error) {
+	out, err := git.GitOutput(workspace, "log", "origin/"+baseBranch, "--format=%H%x00%s")
+	if err != nil {
+		return "", false, err
+	}
+	prefix := strings.ToUpper(strings.TrimSpace(taskID)) + ":"
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.SplitN(line, "\x00", 2)
+		if len(fields) == 2 && strings.HasPrefix(strings.ToUpper(fields[1]), prefix) {
+			return strings.TrimSpace(fields[0]), true, nil
+		}
+	}
+	return "", false, nil
 }
