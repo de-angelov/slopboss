@@ -79,6 +79,12 @@ func RunGit(workspace string, args ...string) {
 }
 
 func PrepareBranch(workspace string, branch string) error {
+	return PrepareBranchForAssignment(workspace, branch, false)
+}
+
+// PrepareBranchForAssignment permits reuse of an existing branch only when the
+// controller has already validated terminal evidence for this exact assignment.
+func PrepareBranchForAssignment(workspace string, branch string, continuation bool) error {
 	if err := RunGitChecked(workspace, "fetch", "--all", "--prune"); err != nil {
 		return err
 	}
@@ -88,27 +94,30 @@ func PrepareBranch(workspace string, branch string) error {
 
 	currentBranch := CurrentBranchName(workspace)
 	if currentBranch == branch {
-		logx.Event("workspace %s already on %s; preserving local work", workspace, branch)
-		return nil
+		if continuation {
+			logx.Event("continuing evidenced assignment on %s; preserving local work", branch)
+			return nil
+		}
+		return branchCollisionError(branch, "local workspace is already on the branch")
+	}
+
+	localExists := branchExists(workspace, branch)
+	remoteExists := remoteBranchExists(workspace, "origin/"+branch)
+	if (localExists || remoteExists) && !continuation {
+		return branchCollisionError(branch, "a local or origin branch already exists")
+	}
+	if localExists || remoteExists {
+		if WorkspaceHasChanges(workspace) || mergeInProgress(workspace) {
+			return fmt.Errorf("cannot continue %s with dirty or unresolved workspace state; preserve it and retry from a clean workspace", branch)
+		}
+		if localExists {
+			return RunGitChecked(workspace, "checkout", branch)
+		}
+		return RunGitChecked(workspace, "checkout", "-b", branch, "origin/"+branch)
 	}
 
 	if err := checkpointDirtyWorkspace(workspace, branch); err != nil {
 		return err
-	}
-
-	if branchExists(workspace, branch) {
-		if err := RunGitChecked(workspace, "checkout", branch); err != nil {
-			return err
-		}
-		if remoteBranchExists(workspace, "origin/"+branch) {
-			return RunGitChecked(workspace, "pull", "--rebase", "origin", branch)
-		}
-		return RunGitChecked(workspace, "push", "-u", "origin", branch)
-	}
-
-	remoteRef := "origin/" + branch
-	if remoteBranchExists(workspace, remoteRef) {
-		return RunGitChecked(workspace, "checkout", "-B", branch, remoteRef)
 	}
 
 	if err := RunGitChecked(workspace, "checkout", config.BaseBranch); err != nil {
@@ -121,6 +130,10 @@ func PrepareBranch(workspace string, branch string) error {
 		return err
 	}
 	return RunGitChecked(workspace, "push", "-u", "origin", branch)
+}
+
+func branchCollisionError(branch, reason string) error {
+	return fmt.Errorf("cannot prepare branch %s: %s; keep the workspace and branch intact, then request continuation with matching assignment evidence or choose a new branch", branch, reason)
 }
 
 func pruneStaleWorktrees(workspace string) error {
