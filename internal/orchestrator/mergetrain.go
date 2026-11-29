@@ -119,18 +119,24 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 				return sessionFailed, fmt.Sprintf("zero-commit task %s failed verification: %v", task.ID, err)
 			}
 		}
+		verificationEvidence := "Verification: not configured (not run)."
+		if verificationCmd != "" {
+			verificationEvidence = fmt.Sprintf("Verification: `%s` passed.", verificationCmd)
+		}
+		evidence := fmt.Sprintf("Controller audit evidence:\n- %s\n- Landing: zero commits ahead of origin/%s; no squash commit was created.", verificationEvidence, config.BaseBranch)
 		today := time.Now().Format("2006-01-02")
 		_, err = board.Set(task.ID, board.Update{
 			File:      "archive",
 			Section:   "Done",
 			Status:    "Done",
 			Completed: today,
+			Note:      evidence,
 		})
 		if err != nil {
 			return sessionFailed, fmt.Sprintf("failed to archive zero-commit task %s: %v", task.ID, err)
 		}
 		logx.Event("merge train: completed zero-commit task %s and moved to archive", task.ID)
-		return sessionCompleted, "archived zero-commit task (audit/verification passed)"
+		return sessionCompleted, evidence
 	}
 
 	// Step 3: Extract author commit message.
@@ -160,6 +166,11 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 	if err != nil {
 		return sessionFailed, fmt.Sprintf("squash merge or push to %s failed: %v", config.BaseBranch, err)
 	}
+	verificationEvidence := "Verification: not configured (not run)."
+	if verificationCmd != "" {
+		verificationEvidence = fmt.Sprintf("Verification: `%s` passed after rebase.", verificationCmd)
+	}
+	evidence := fmt.Sprintf("Controller landing evidence:\n- %s\n- Landed squash commit %s on origin/%s.", verificationEvidence, commitHash, config.BaseBranch)
 
 	// Step 7: Update board to archive.
 	today := time.Now().Format("2006-01-02")
@@ -168,12 +179,13 @@ func LandCompletedTask(ctx context.Context, task board.Task, role, workspace str
 		Section:   "Done",
 		Status:    "Done",
 		Completed: today,
+		Note:      evidence,
 	})
 	if err != nil {
 		logx.Event("merge train: landed on main (%s) but failed to update archive for %s: %v", commitHash, task.ID, err)
-		return sessionCompleted, fmt.Sprintf("landed commit %s on origin/%s (archive update warning: %v)", commitHash, config.BaseBranch, err)
+		return sessionCompleted, fmt.Sprintf("%s (archive update warning: %v)", evidence, err)
 	}
 
 	logx.Event("merge train: successfully landed %s on %s (%s) and moved to archive", task.ID, config.BaseBranch, commitHash)
-	return sessionCompleted, fmt.Sprintf("landed commit %s on origin/%s", commitHash, config.BaseBranch)
+	return sessionCompleted, evidence
 }
