@@ -76,7 +76,7 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 	workspace := filepath.Join(tempDir, "workspace")
 
 	// Init bare remote
-	runCmd(t, tempDir, "git", "init", "--bare", "-b", "main", remoteDir)
+	runCmd(t, tempDir, "git", "init", "--bare", "-b", "release", remoteDir)
 
 	// Clone to workspace
 	runCmd(t, tempDir, "git", "clone", remoteDir, workspace)
@@ -90,7 +90,7 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 	}
 	runCmd(t, workspace, "git", "add", "README.md")
 	runCmd(t, workspace, "git", "commit", "-m", "initial commit")
-	runCmd(t, workspace, "git", "push", "origin", "main")
+	runCmd(t, workspace, "git", "push", "origin", "release")
 
 	// Setup board directory in tempDir
 	boardDir := filepath.Join(tempDir, "board")
@@ -118,7 +118,7 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 	config.TasksFile = tasksFile
 	config.ArchiveFile = archiveFile
 	config.BacklogFile = backlogFile
-	config.BaseBranch = "main"
+	config.BaseBranch = "release"
 
 	// Create feature branch
 	runCmd(t, workspace, "git", "checkout", "-b", "agent/1/feature")
@@ -136,18 +136,22 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 		Body:   "Objective: Implement feature\nVerification: test -f feature.txt",
 	}
 
-	initialHead := runCmdOutput(t, tempDir, "git", "--git-dir", remoteDir, "rev-parse", "refs/heads/main")
+	initialHead := runCmdOutput(t, tempDir, "git", "--git-dir", remoteDir, "rev-parse", "refs/heads/release")
 	failingTask := task
 	failingTask.Body = "## Verification\n```sh\ntest -f feature.txt\nfalse\n```"
 	if outcome, _ := LandCompletedTask(context.Background(), failingTask, "Dev Agent 1", workspace); outcome != sessionFailed {
 		t.Fatal("failed verification must prevent landing")
 	}
-	if got := runCmdOutput(t, tempDir, "git", "--git-dir", remoteDir, "rev-parse", "refs/heads/main"); got != initialHead {
-		t.Fatal("failed verification changed remote main")
+	if got := runCmdOutput(t, tempDir, "git", "--git-dir", remoteDir, "rev-parse", "refs/heads/release"); got != initialHead {
+		t.Fatal("failed verification changed remote release")
 	}
 	archiveBefore, err := os.ReadFile(archiveFile)
 	if err != nil || strings.Contains(string(archiveBefore), "TASK-001") {
 		t.Fatalf("failed verification archived task: %s (%v)", archiveBefore, err)
+	}
+	tasksBefore, err := os.ReadFile(tasksFile)
+	if err != nil || strings.Contains(string(tasksBefore), "Controller landing evidence") {
+		t.Fatalf("failed verification recorded landing success: %s (%v)", tasksBefore, err)
 	}
 
 	outcome, evidence := LandCompletedTask(context.Background(), task, "Dev Agent 1", workspace)
@@ -155,9 +159,10 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 		t.Fatalf("LandCompletedTask failed: outcome=%v, evidence=%s", outcome, evidence)
 	}
 
-	// Verify main has the squash commit
-	runCmd(t, workspace, "git", "checkout", "main")
-	runCmd(t, workspace, "git", "pull", "origin", "main")
+	// Verify configured base has the squash commit and the board records its hash.
+	runCmd(t, workspace, "git", "checkout", "release")
+	runCmd(t, workspace, "git", "pull", "origin", "release")
+	commitHash := strings.TrimSpace(runCmdOutput(t, workspace, "git", "rev-parse", "HEAD"))
 	logOut := runCmdOutput(t, workspace, "git", "log", "-1", "--pretty=%B")
 	if !strings.Contains(logOut, "TASK-001: Implement feature") {
 		t.Fatalf("expected squash commit on main to contain TASK-001, got: %s", logOut)
@@ -170,6 +175,11 @@ func TestLandCompletedTaskAutoCommitsAndSquashes(t *testing.T) {
 	}
 	if !strings.Contains(string(archiveData), "TASK-001") {
 		t.Fatalf("expected ARCHIVE.md to contain TASK-001, got: %s", string(archiveData))
+	}
+	for _, want := range []string{`Verification: ` + "`test -f feature.txt` passed after rebase.", "Landed squash commit " + commitHash + " on origin/release."} {
+		if !strings.Contains(string(archiveData), want) {
+			t.Fatalf("archive missing landing evidence %q: %s", want, archiveData)
+		}
 	}
 }
 
@@ -228,6 +238,19 @@ func TestLandCompletedTaskZeroCommitAudit(t *testing.T) {
 		Status: "In Progress",
 		Body:   "Objective: Audit precedence\nVerification: test -f README.md",
 	}
+	failingTask := task
+	failingTask.Body = "## Verification\n```sh\ntest -f README.md\nfalse\n```"
+	if outcome, _ := LandCompletedTask(context.Background(), failingTask, "Dev Agent 2", workspace); outcome != sessionFailed {
+		t.Fatal("failed zero-commit verification must prevent archival")
+	}
+	archiveBefore, err := os.ReadFile(archiveFile)
+	if err != nil || strings.Contains(string(archiveBefore), "TASK-079") {
+		t.Fatalf("failed zero-commit verification archived task: %s (%v)", archiveBefore, err)
+	}
+	tasksBefore, err := os.ReadFile(tasksFile)
+	if err != nil || strings.Contains(string(tasksBefore), "Controller audit evidence") {
+		t.Fatalf("failed zero-commit verification recorded success: %s (%v)", tasksBefore, err)
+	}
 
 	outcome, evidence := LandCompletedTask(context.Background(), task, "Dev Agent 2", workspace)
 	if outcome != sessionCompleted {
@@ -240,6 +263,11 @@ func TestLandCompletedTaskZeroCommitAudit(t *testing.T) {
 	}
 	if !strings.Contains(string(archiveData), "TASK-079") {
 		t.Fatalf("expected ARCHIVE.md to contain TASK-079, got: %s", string(archiveData))
+	}
+	for _, want := range []string{"Controller audit evidence:", "Verification: `test -f README.md` passed.", "zero commits ahead of origin/main; no squash commit was created."} {
+		if !strings.Contains(string(archiveData), want) {
+			t.Fatalf("archive missing zero-commit evidence %q: %s", want, archiveData)
+		}
 	}
 }
 
