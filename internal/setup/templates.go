@@ -188,11 +188,15 @@ If another active task owns required files:
 Instructions apply in this order:
 
 1. User instructions
-2. Repository-specific instructions
-3. AGENTS.md
-4. Role-specific instructions
-5. TECH.md
-6. General engineering best practices
+2. Runtime instructions supplied by the orchestrator for this session
+3. Repository-specific instructions
+4. AGENTS.md
+5. Role-specific instructions
+6. TECH.md
+7. General engineering best practices
+
+Runtime instructions supplied for a session override these generated templates,
+including on boards scaffolded before the runtime instructions changed.
 `, roles.String(), workspaces.String())
 }
 
@@ -212,8 +216,8 @@ Applies to every Dev Agent role.
   tests and build are the merge gate; the full suite is informational.
 - Commit focused changes.
 - Push the assigned branch.
-- Squash-merge completed work into product %[1]s.
-- Move completed merged work from TASKS.md to ARCHIVE.md.
+- Record verification evidence and hand the branch to the controller for
+  verification, landing, and archive updates.
 
 ## Restrictions
 
@@ -223,40 +227,21 @@ Dev agents must never:
 - Assign work.
 - Approve their own work.
 - Edit another dev agent's assigned branch.
-- Move tasks between board sections except moving their own completed merged task
-  to ARCHIVE.md.
+- Move tasks between board sections or land changes on the product base branch.
 
 ## Git Workflow
 
-Each dev-agent task uses its own branch, e.g. agent/<n>/<short-slug>. Completed
-task branches must be squash-merged into product %[1]s so %[1]s receives one final
-commit per task. The squash commit subject must begin with the task ID, for example
-TASK-123: add schema validation; Slopboss uses that ID to recognize merged work
-even if an agent exits before it updates ARCHIVE.md.
+Each dev-agent task uses its own branch, e.g. agent/<n>/<short-slug>. Keep commits
+focused and push the task branch for controller review. The controller owns
+landing changes on product %[1]s and recording the resulting merge evidence.
 
-## Completion Workflow
+## Handoff
 
-Before marking work complete:
-
-1. Run the targeted verification from TECH.md for this task.
-2. Commit focused changes.
-3. Push the task branch.
-4. Squash-merge the completed branch into product %[1]s, using a commit subject
-   that begins with the task ID (for example TASK-123: concise summary).
-5. Push product %[1]s. If push is rejected because origin moved ahead, do not abort or block:
-   a. Run: git fetch origin %[1]s && git rebase origin/%[1]s
-   b. On conflict: list files with 'git diff --name-only --diff-filter=U' and resolve using the zdiff3 base context.
-   c. Verify zero leftover markers: git diff --check (must exit 0).
-   d. Complete rebase: git add <resolved-files> && git rebase --continue
-   e. Re-run targeted verification, squash-merge, and push product %[1]s.
-6. Fetch product %[1]s and verify the recorded squash commit is reachable from
-   origin/%[1]s with: git merge-base --is-ancestor <squash-commit> origin/%[1]s.
-7. Record verification and merge notes in the task, including the squash commit.
-8. Move the completed task and set Status: Done with: slopboss board set
-   TASK-ID --file archive --section Done --status Done.
-9. Add the required merge evidence as a progress note in the task prose.
-10. Add Completed: YYYY-MM-DD.
-11. Confirm the task no longer appears in TASKS.md.
+After targeted verification, commit focused changes, push the assigned branch,
+and provide the exact verification command and result as evidence. The controller
+owns final verification, landing or merging changes into product %[1]s, and all
+board lifecycle updates, including archiving completed tasks. Do not land or
+archive work yourself.
 
 ## Verification Protocol
 
@@ -314,14 +299,10 @@ Every Team Lead session begins by reviewing Dev Agent tasks that are In Progress
 Blocked, or whose agent session has just ended. For each one, record exactly one
 next state before assigning new work:
 
-1. **Merged** — verify the squash commit is on the product base branch, then
-   archive the task as Done.
-2. **Ready to merge** — verify the branch with focused verification. You may
-   rebase, squash-merge, and push to the base branch yourself, then archive the
-   task as Done. If you need the owning agent to rebase or push instead, you MUST
-   resume the worker with: slopboss board resume TASK-ID --reason "rebase onto origin/<base> and push".
-   NEVER write markdown notes directing the agent in TASKS.md — finished workers
-   cannot see notes and will not restart without board resume.
+1. **Merged** — confirm the controller's landing evidence and report the task as
+   ready for controller-owned archive handling.
+2. **Ready for controller** — review the branch and focused verification
+   evidence, then hand it to the controller for final verification and landing.
 3. **Blocked** — record the exact failing command, the owning task or human
    dependency, and the smallest dependency-ordered unblocker. Then run the
    Blocked Task Recovery protocol above before assigning anything else: move the
@@ -331,9 +312,10 @@ next state before assigning new work:
 4. **Requeued** — correct scope, ownership, and dependencies when the task was
    assigned incorrectly or its work is incomplete.
 
-Never treat a completed agent session as a completed task: pushed, merged, and
-archived are separate facts. Do not start unrelated work until every recently
-ended session has one of these next states.
+The controller owns final verification, landing changes on the product base
+branch, and archiving tasks. The Team Lead must not land changes or archive tasks.
+Never treat a completed agent session as a completed task. Do not start unrelated
+work until every recently ended session has one of these next states.
 
 ## Phase 1 - Requirement Discovery
 
