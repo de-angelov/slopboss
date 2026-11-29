@@ -37,7 +37,7 @@ worker leases and retry attempts; that file affects recovery across restarts. On
 
 ### WHY SLOPBOSS?
 
-- **THE BOARD IS LAW** — `BACKLOG.md`, `TASKS.md`, and `ARCHIVE.md` are human-readable Markdown. Edit the board and the running fleet converges to it.
+- **THE BOARD IS LAW** — `BACKLOG.md`, `TASKS.md`, and `ARCHIVE.md` are human-readable Markdown. The controller serializes lifecycle updates while the running fleet converges to the board.
 - **RECONCILE, DON'T FIRE-AND-FORGET** — a control loop keeps live sessions in sync with the board every few seconds, so hand edits and agent edits both take effect.
 - **A REAL DIVISION OF LABOR** — one Team Lead grooms and prioritizes; N Dev Agents execute in parallel, each in its own cloned workspace and branch.
 - **PLUGGABLE BACKENDS** — run on **Codex** (default), **Claude Code**, **OpenCode**, or **Antigravity** with a flag.
@@ -175,9 +175,11 @@ SLOPBOSS> monitor --loop --interval 10s
                                    │ DEV AGENT 1│  │ DEV AGENT 2│ … │ DEV AGENT N│
                                    │repo-agent-1│  │repo-agent-2│   │repo-agent-N│
                                    └─────┬──────┘  └─────┬──────┘   └─────┬──────┘
-                                         │ branch + PR   │                │
-                                         └───────────────┴────────────────┘
-                                            merges to integration branch
+                                         └──── branch + verification evidence ────┘
+                                                          │
+                                                          ▼
+                                               controller verifies, lands,
+                                               records evidence, archives
 
 SLOPBOSS> [OK] board reconciled // 3 sessions active // awaiting next poll...
 ```
@@ -187,8 +189,13 @@ SLOPBOSS> [OK] board reconciled // 3 sessions active // awaiting next poll...
 3. **CONVERGE** — it starts a backend session for any assigned-but-not-running task and cancels sessions whose task has moved, changed, or already merged to the integration branch. Cancellation is debounced by a grace period so completion-time board rewrites don't kill live work.
 4. **REPEAT** — the TUI refreshes continuously; the loop runs until interrupted.
 
-Because a task that merged to the integration branch but was never archived still counts as done,
-dependent tasks never get stuck behind a session that was cancelled mid-completion.
+Worker completion is a handoff, not a completed task. The controller parses the
+task's targeted verification command, rebases the worker branch onto the current
+configured base branch, reruns verification, then squash-merges and pushes it.
+Only after landing does it record the actual verification result and squash
+commit in `ARCHIVE.md` with `Status: Done` and a completion date. The controller
+also recognizes a task-ID-prefixed squash commit already on the remote base as
+landed work, so dependents can proceed if archiving needs recovery.
 
 ---
 
@@ -238,7 +245,7 @@ recovery state under `workspaces/`:
 | --- | --- | --- |
 | `BACKLOG.md` | `TEAM LEAD` | Prioritized backlog. The Team Lead grooms this and promotes the top task into a Dev Agent lane. |
 | `TASKS.md` | `TEAM LEAD // DEV AGENTS` | The active board — one lane per Dev Agent with the task currently in flight. |
-| `ARCHIVE.md` | `DEV AGENTS` | Completed-work history. Not loaded into normal agent prompts. |
+| `ARCHIVE.md` | `CONTROLLER` | Completed-work history. Not loaded into normal agent prompts. |
 | `AGENTS.md` | `ALL PERSONNEL` | Common rules every agent must follow. |
 | `DEV_AGENT.md` | `DEV AGENTS` | Role instructions for Dev Agents. |
 | `TEAM_LEAD_AGENT.md` | `TEAM LEAD` | Role instructions for the Team Lead. |
@@ -278,8 +285,11 @@ and respects the OS `prefers-color-scheme` on first load.
 ```
 
 The Team Lead moves it into a lane in `TASKS.md`; a Dev Agent implements it on
-its branch and reports the result. The Team Lead uses `slopboss board set` to
-update lifecycle metadata and move completed work into `ARCHIVE.md`.
+its branch, runs the focused checks, pushes the branch, and reports the exact
+verification command and result. This handoff does not mean the task is done.
+The controller owns final verification, landing changes on the configured
+product base branch, serialized lifecycle updates, and archiving. The Team Lead
+coordinates workers and investigates failures but does not land or archive.
 For verification, use a `## Verification` section containing a fenced `sh` or
 `bash` script. Its lines are passed to the shell unchanged; add `set -e` if a
 script should stop when an intermediate command fails. Single-line
@@ -296,6 +306,27 @@ keep one document heading and one `## Done` section, then compare duplicate
 task records and resolve them without losing distinct history. Retry the board
 command after the archive has been cleaned. A failed move leaves both files
 unchanged.
+
+### LANDING FAILURES AND RECOVERY
+
+If controller verification, rebase, or push fails, the task remains active and
+the controller reports the failing step. Inspect that evidence, resolve the
+cause, then let the controller retry the task; do not mark it Done or move it to
+the archive by hand. If the squash commit reached the configured remote base
+but the archive update failed, leave the task record where it is and rerun the
+controller. It checks the remote for the task-ID-prefixed landing commit and
+reconciles that commit into `ARCHIVE.md` with recovery evidence. If the board
+move itself fails (for example, due to malformed archive structure), fix the
+reported board issue and rerun the controller so it can record the actual
+landing evidence. Do not fabricate or copy an agent's completion claim as
+landing evidence.
+
+Older project `AGENTS.md`, `DEV_AGENT.md`, or `TEAM_LEAD_AGENT.md` files may
+still contain agent-owned merge or archive instructions. The controller adds a
+runtime ownership rule that overrides those conflicting legacy instructions:
+workers report evidence, while the controller verifies, lands, and archives.
+Update the stale files when practical so future sessions start with consistent
+guidance.
 
 ---
 
