@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/de-angelov/slopboss/internal/config"
@@ -36,6 +37,18 @@ func Assign(id, role string) (Task, error) {
 			return task, nil
 		}
 		return Task{}, fmt.Errorf("worker %q already has active work", role)
+	}
+	branch := strings.TrimSpace(task.Branch)
+	if branch == "" || strings.EqualFold(branch, "none") || strings.EqualFold(branch, "unassigned") {
+		return Task{}, fmt.Errorf("task %q has no usable branch; set Branch to a unique Git branch (for example agent/%d/task-name) before assigning", id, index)
+	}
+	if err := exec.Command("git", "check-ref-format", "--branch", branch).Run(); err != nil {
+		return Task{}, fmt.Errorf("task %q branch %q is not a valid Git branch; correct its Branch field before assigning", id, branch)
+	}
+	for _, other := range ParseTasks(string(data)) {
+		if other.ID != id && strings.EqualFold(other.Status, "In Progress") && strings.TrimSpace(other.Branch) == branch {
+			return Task{}, fmt.Errorf("task %q branch %q is already used by live task %s; assign a distinct branch", id, branch, other.ID)
+		}
 	}
 	if strings.EqualFold(task.Category, "HITL") {
 		return Task{}, fmt.Errorf("task %q requires human input", id)
